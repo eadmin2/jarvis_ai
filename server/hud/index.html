@@ -528,7 +528,7 @@ function connect(){
       if(capturing){capturing=false;$("talkBtn").textContent="ENGAGE VOICE";$("micState").textContent="ready";$("levelBar").style.width="0%";}
       if(!alwaysOn)setState("thinking","PROCESSING"); // always-on: stay LISTENING until the wake gate decides
     }
-    else if(e.type==="wake_rejected"||e.type==="silence_skipped"){ clearLive(); if(alwaysOn)scheduleRearm(); }
+    else if(e.type==="wake_rejected"||e.type==="silence_skipped"){ clearLive(); if(alwaysOn)scheduleRearm(); else if(!currentRun)setState("standby","STANDBY","CLICK RING OR SPACE TO TALK"); }
     else if(e.type==="error"){ clearLive(); addMsg("sys","error: "+e.message); setState("standby","STANDBY"); showStop(false); if(alwaysOn)scheduleRearm(); }
     else if(e.type==="done"){
       currentRun=null; showStop(false);
@@ -669,7 +669,19 @@ $("alwaysBtn").onclick=()=>{
   b.textContent=alwaysOn?"■ LISTENING":"▶ CONTINUOUS CONVERSATION";
   b.className="btn "+(alwaysOn?"amber":"green");
   addMsg("sys","continuous conversation "+(alwaysOn?"ON — mic re-arms after every reply":"OFF"));
-  if(alwaysOn&&!capturing)beginCapture();
+  if(alwaysOn){ if(!capturing)beginCapture(); }
+  else{
+    // OFF: close the open mic, cancel any pending re-arm, and idle the reactor
+    clearTimeout(rearArmTimer);
+    if(capturing){
+      capturing=false;
+      if(wsReady)ws.send(JSON.stringify({type:"stop"}));
+      $("talkBtn").textContent="ENGAGE VOICE";
+      $("micState").textContent="ready";
+      $("levelBar").style.width="0%";
+    }
+    if(!currentRun)setState("standby","STANDBY","CLICK RING OR SPACE TO TALK");
+  }
 };
 if(localStorage.getItem("jarvis_always_on")==="1"){
   alwaysOn=true;
