@@ -365,7 +365,7 @@ footer{
 const CONV = "jarvis-main";
 let ws=null, wsReady=false, capturing=false, state="standby";
 let alwaysOn=false, rearArmTimer=null;
-let audioCtx=null, workletNode=null, mediaStream=null, srcNode=null;
+let audioCtx=null, workletNode=null, mediaStream=null, srcNode=null, outAnalyser=null;
 let playhead=0, activeSources=[], leftoverByte=null, audioArrived=false;
 let level=0, turns=0;
 
@@ -385,7 +385,7 @@ const STATE_STYLE={
   listening:{speed:.5,color:"#19f0d8",glow:30,pulse:1},
   thinking:{speed:1.6,color:"#ffb300",glow:26,pulse:.4},
   tool:{speed:2.4,color:"#ffb300",glow:32,pulse:.6},
-  speaking:{speed:.7,color:"#00e5ff",glow:34,pulse:.8},
+  speaking:{speed:.9,color:"#00e5ff",glow:52,pulse:1.5},
   error:{speed:.05,color:"#ff4d5e",glow:22,pulse:0},
 };
 function drawRing(cx,cy,r,w,color,alpha,dash,offset){
@@ -394,15 +394,25 @@ function drawRing(cx,cy,r,w,color,alpha,dash,offset){
   ctx.lineDashOffset=offset||0;
   ctx.arc(cx,cy,r,0,Math.PI*2); ctx.stroke(); ctx.globalAlpha=1; ctx.setLineDash([]);
 }
+let voiceLvl=0, voiceBuf=null;
+function ttsPlaying(){ return activeSources.length>0||(audioCtx&&audioCtx.currentTime<playhead); }
+function readVoice(){
+  if(!outAnalyser||!ttsPlaying())return 0;
+  if(!voiceBuf)voiceBuf=new Uint8Array(outAnalyser.fftSize);
+  outAnalyser.getByteTimeDomainData(voiceBuf);
+  let s=0; for(let i=0;i<voiceBuf.length;i++){const v=(voiceBuf[i]-128)/128; s+=v*v;}
+  return Math.min(1,Math.sqrt(s/voiceBuf.length)*4.0);
+}
 function frame(t){
   const s=STATE_STYLE[state]||STATE_STYLE.standby;
   rot+=s.speed;
+  voiceLvl+=(readVoice()-voiceLvl)*0.35;
   const W=cv.width,H=cv.height,cx=W/2,cy=H/2;
   const base=Math.min(W,H)*0.40;
   ctx.clearRect(0,0,W,H);
-  ctx.shadowColor=s.color; ctx.shadowBlur=s.glow*devicePixelRatio;
-  const pulse=1+Math.sin(t/300)*0.012*(1+s.pulse*3)+(state==="listening"?level*0.10:0);
-  drawRing(cx,cy,base*pulse,2*devicePixelRatio,s.color,.9);
+  ctx.shadowColor=s.color; ctx.shadowBlur=s.glow*(1+voiceLvl*3.5)*devicePixelRatio;
+  const pulse=1+Math.sin(t/300)*0.012*(1+s.pulse*3)+(state==="listening"?level*0.10:0)+voiceLvl*0.22;
+  drawRing(cx,cy,base*pulse,2*devicePixelRatio*(1+voiceLvl*1.5),s.color,.9);
   drawRing(cx,cy,base*.86,1.2*devicePixelRatio,s.color,.45,[40,18],rot*2);
   drawRing(cx,cy,base*.72,5*devicePixelRatio,s.color,.25,[4,10],-rot*3);
   drawRing(cx,cy,base*.58,1.5*devicePixelRatio,s.color,.6,[90,40],rot*1.2);
@@ -418,9 +428,9 @@ function frame(t){
   }
   ctx.globalAlpha=1;
   // core
-  ctx.shadowColor=s.color; ctx.shadowBlur=40*devicePixelRatio;
-  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.42);
-  g.addColorStop(0,s.color+"55"); g.addColorStop(1,"transparent");
+  ctx.shadowColor=s.color; ctx.shadowBlur=(40+voiceLvl*140)*devicePixelRatio;
+  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.42*(1+voiceLvl*0.40));
+  g.addColorStop(0,s.color+("0"+Math.min(255,(85+voiceLvl*150)|0).toString(16)).slice(-2)); g.addColorStop(1,"transparent");
   ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,base*.42,0,Math.PI*2); ctx.fill();
   ctx.shadowBlur=0;
   requestAnimationFrame(frame);
@@ -528,6 +538,8 @@ function ensureCtx(){
   if(!audioCtx){
     try{ audioCtx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:16000}); }
     catch{ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); }
+    outAnalyser=audioCtx.createAnalyser(); outAnalyser.fftSize=512; outAnalyser.smoothingTimeConstant=.5;
+    outAnalyser.connect(audioCtx.destination);
   }
   if(audioCtx.state==="suspended")audioCtx.resume();
 }
@@ -541,7 +553,7 @@ function playChunk(buf){
   const f32=new Float32Array(i16.length);
   for(let i=0;i<i16.length;i++)f32[i]=i16[i]/32768;
   const ab=audioCtx.createBuffer(1,f32.length,16000); ab.copyToChannel(f32,0);
-  const src=audioCtx.createBufferSource(); src.buffer=ab; src.connect(audioCtx.destination);
+  const src=audioCtx.createBufferSource(); src.buffer=ab; src.connect(outAnalyser);
   const t=Math.max(audioCtx.currentTime+0.06,playhead);
   src.start(t); playhead=t+ab.duration;
   activeSources.push(src); src.onended=()=>{activeSources=activeSources.filter(x=>x!==src)};
