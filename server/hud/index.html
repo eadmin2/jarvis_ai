@@ -410,8 +410,18 @@ function frame(t){
   const W=cv.width,H=cv.height,cx=W/2,cy=H/2;
   const base=Math.min(W,H)*0.40;
   ctx.clearRect(0,0,W,H);
-  ctx.shadowColor=s.color; ctx.shadowBlur=s.glow*(1+voiceLvl*3.5)*devicePixelRatio;
-  const pulse=1+Math.sin(t/300)*0.012*(1+s.pulse*3)+(state==="listening"?level*0.10:0)+voiceLvl*0.22;
+  // soft halo that fades to zero inside the canvas (avoids square cutoff at the canvas edge)
+  const haloR=Math.min(W,H)*0.495;
+  const pk=Math.min(1,0.10+voiceLvl*0.55);
+  const hexA=v=>("0"+Math.min(255,v|0).toString(16)).slice(-2);
+  const hg=ctx.createRadialGradient(cx,cy,base*0.30,cx,cy,haloR);
+  hg.addColorStop(0,s.color+"00");
+  hg.addColorStop(0.55,s.color+hexA(64*pk));
+  hg.addColorStop(0.85,s.color+hexA(140*pk));
+  hg.addColorStop(1,s.color+"00");
+  ctx.shadowBlur=0; ctx.fillStyle=hg; ctx.beginPath(); ctx.arc(cx,cy,haloR,0,Math.PI*2); ctx.fill();
+  ctx.shadowColor=s.color; ctx.shadowBlur=s.glow*devicePixelRatio;
+  const pulse=1+Math.sin(t/300)*0.012*(1+s.pulse*3)+(state==="listening"?level*0.10:0)+voiceLvl*0.10;
   drawRing(cx,cy,base*pulse,2*devicePixelRatio*(1+voiceLvl*1.5),s.color,.9);
   drawRing(cx,cy,base*.86,1.2*devicePixelRatio,s.color,.45,[40,18],rot*2);
   drawRing(cx,cy,base*.72,5*devicePixelRatio,s.color,.25,[4,10],-rot*3);
@@ -428,9 +438,9 @@ function frame(t){
   }
   ctx.globalAlpha=1;
   // core
-  ctx.shadowColor=s.color; ctx.shadowBlur=(40+voiceLvl*140)*devicePixelRatio;
-  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.42*(1+voiceLvl*0.40));
-  g.addColorStop(0,s.color+("0"+Math.min(255,(85+voiceLvl*150)|0).toString(16)).slice(-2)); g.addColorStop(1,"transparent");
+  ctx.shadowColor=s.color; ctx.shadowBlur=(40+voiceLvl*70)*devicePixelRatio;
+  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.42*(1+voiceLvl*0.30));
+  g.addColorStop(0,s.color+hexA(85+voiceLvl*140)); g.addColorStop(1,"transparent");
   ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,base*.42,0,Math.PI*2); ctx.fill();
   ctx.shadowBlur=0;
   requestAnimationFrame(frame);
