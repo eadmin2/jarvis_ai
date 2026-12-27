@@ -83,6 +83,8 @@ button.btn:hover{background:#0e3349; box-shadow:0 0 10px #00e5ff44}
 button.btn.danger{color:var(--red); border-color:#7a2a33; background:#240a0e}
 button.btn.danger:hover{background:#3a0e15; box-shadow:0 0 10px #ff4d5e55}
 button.btn.amber{color:var(--amber); border-color:#7a5a1a; background:#241c0a}
+button.btn.green{color:#00e676; border-color:#1a7a4a; background:#0a2416}
+button.btn.green:hover{background:#0e3322; box-shadow:0 0 10px #00e67644}
 #stopBtn{display:none}
 #approvals{position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:20; width:min(560px,92%); display:flex; flex-direction:column; gap:8px}
 .appr{border:1px solid var(--amber); background:#1a1305f2; padding:12px 14px;
@@ -264,7 +266,7 @@ footer{
       <div class="bar"><i id="levelBar"></i></div>
       <div style="margin-top:8px; display:flex; gap:6px">
         <button class="btn" id="talkBtn" style="flex:1">ENGAGE VOICE</button>
-        <button class="btn amber" id="alwaysBtn" title="Re-arm the mic automatically after every reply">ALWAYS-OFF</button>
+        <button class="btn green" id="alwaysBtn" title="Continuous conversation: re-arm the mic automatically after every reply" style="font-size:9px;letter-spacing:1px;padding:9px 8px">▶ CONTINUOUS CONVERSATION</button>
         <button class="btn danger" id="stopBtn">■ STOP</button>
       </div>
     </div>
@@ -664,16 +666,16 @@ $("alwaysBtn").onclick=()=>{
   alwaysOn=!alwaysOn;
   localStorage.setItem("jarvis_always_on",alwaysOn?"1":"0");
   const b=$("alwaysBtn");
-  b.textContent=alwaysOn?"ALWAYS-ON":"ALWAYS-OFF";
-  b.style.color=alwaysOn?"#ffb300":""; b.style.borderColor=alwaysOn?"#ffb300":"";
-  addMsg("sys","always-on voice "+(alwaysOn?"ON — mic re-arms after every reply":"OFF"));
+  b.textContent=alwaysOn?"■ LISTENING":"▶ CONTINUOUS CONVERSATION";
+  b.className="btn "+(alwaysOn?"amber":"green");
+  addMsg("sys","continuous conversation "+(alwaysOn?"ON — mic re-arms after every reply":"OFF"));
   if(alwaysOn&&!capturing)beginCapture();
 };
 if(localStorage.getItem("jarvis_always_on")==="1"){
   alwaysOn=true;
-  $("alwaysBtn").textContent="ALWAYS-ON";
-  $("alwaysBtn").style.color="#ffb300"; $("alwaysBtn").style.borderColor="#ffb300";
-  addMsg("sys","always-on voice is ON — browsers require one click/keypress per page load: click the ring or press Space to start the loop");
+  const b=$("alwaysBtn");
+  b.textContent="■ LISTENING"; b.className="btn amber";
+  addMsg("sys","continuous conversation is ON — browsers require one click/keypress per page load: click the ring or press Space to start the loop");
 }
 
 /* ---- pop-up viewer ---- */
@@ -942,7 +944,7 @@ addEventListener("keydown",e=>{
 });
 bootSequence(new URLSearchParams(location.search).get("boot")==="full");
 
-addMsg("sys","Jarvis HUD online. Click the ring or press Space to talk — ALWAYS-ON keeps the mic re-armed after every reply.");
+addMsg("sys","Jarvis HUD online. Click the ring or press Space to talk — continuous conversation keeps the mic re-armed after every reply.");
 </script>
 </body>
 </html>
