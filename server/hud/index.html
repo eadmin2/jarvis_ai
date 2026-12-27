@@ -83,6 +83,8 @@ button.btn:hover{background:#0e3349; box-shadow:0 0 10px #00e5ff44}
 button.btn.danger{color:var(--red); border-color:#7a2a33; background:#240a0e}
 button.btn.danger:hover{background:#3a0e15; box-shadow:0 0 10px #ff4d5e55}
 button.btn.amber{color:var(--amber); border-color:#7a5a1a; background:#241c0a}
+button.btn.green{color:#00e676; border-color:#1a7a4a; background:#0a2416}
+button.btn.green:hover{background:#0e3322; box-shadow:0 0 10px #00e67644}
 #stopBtn{display:none}
 #approvals{position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:20; width:min(560px,92%); display:flex; flex-direction:column; gap:8px}
 .appr{border:1px solid var(--amber); background:#1a1305f2; padding:12px 14px;
@@ -264,6 +266,7 @@ footer{
       <div class="bar"><i id="levelBar"></i></div>
       <div style="margin-top:8px; display:flex; gap:6px">
         <button class="btn" id="talkBtn" style="flex:1">ENGAGE VOICE</button>
+        <button class="btn green" id="alwaysBtn" title="Continuous conversation: re-arm the mic automatically after every reply" style="font-size:9px;letter-spacing:1px;padding:9px 8px">▶ CONTINUOUS CONVERSATION</button>
         <button class="btn danger" id="stopBtn">■ STOP</button>
       </div>
     </div>
@@ -363,7 +366,8 @@ footer{
 /* ============================== state ============================== */
 const CONV = "jarvis-main";
 let ws=null, wsReady=false, capturing=false, state="standby";
-let audioCtx=null, workletNode=null, mediaStream=null, srcNode=null;
+let alwaysOn=false, rearArmTimer=null;
+let audioCtx=null, workletNode=null, mediaStream=null, srcNode=null, outAnalyser=null;
 let playhead=0, activeSources=[], leftoverByte=null, audioArrived=false;
 let level=0, turns=0;
 
@@ -383,7 +387,7 @@ const STATE_STYLE={
   listening:{speed:.5,color:"#19f0d8",glow:30,pulse:1},
   thinking:{speed:1.6,color:"#ffb300",glow:26,pulse:.4},
   tool:{speed:2.4,color:"#ffb300",glow:32,pulse:.6},
-  speaking:{speed:.7,color:"#00e5ff",glow:34,pulse:.8},
+  speaking:{speed:.9,color:"#00e5ff",glow:52,pulse:1.5},
   error:{speed:.05,color:"#ff4d5e",glow:22,pulse:0},
 };
 function drawRing(cx,cy,r,w,color,alpha,dash,offset){
@@ -392,15 +396,35 @@ function drawRing(cx,cy,r,w,color,alpha,dash,offset){
   ctx.lineDashOffset=offset||0;
   ctx.arc(cx,cy,r,0,Math.PI*2); ctx.stroke(); ctx.globalAlpha=1; ctx.setLineDash([]);
 }
+let voiceLvl=0, voiceBuf=null;
+function ttsPlaying(){ return activeSources.length>0||(audioCtx&&audioCtx.currentTime<playhead); }
+function readVoice(){
+  if(!outAnalyser||!ttsPlaying())return 0;
+  if(!voiceBuf)voiceBuf=new Uint8Array(outAnalyser.fftSize);
+  outAnalyser.getByteTimeDomainData(voiceBuf);
+  let s=0; for(let i=0;i<voiceBuf.length;i++){const v=(voiceBuf[i]-128)/128; s+=v*v;}
+  return Math.min(1,Math.sqrt(s/voiceBuf.length)*4.0);
+}
 function frame(t){
   const s=STATE_STYLE[state]||STATE_STYLE.standby;
   rot+=s.speed;
+  voiceLvl+=(readVoice()-voiceLvl)*0.35;
   const W=cv.width,H=cv.height,cx=W/2,cy=H/2;
   const base=Math.min(W,H)*0.40;
   ctx.clearRect(0,0,W,H);
+  // soft halo that fades to zero inside the canvas (avoids square cutoff at the canvas edge)
+  const haloR=Math.min(W,H)*0.495;
+  const pk=Math.min(1,0.10+voiceLvl*0.55);
+  const hexA=v=>("0"+Math.min(255,v|0).toString(16)).slice(-2);
+  const hg=ctx.createRadialGradient(cx,cy,base*0.30,cx,cy,haloR);
+  hg.addColorStop(0,s.color+"00");
+  hg.addColorStop(0.55,s.color+hexA(64*pk));
+  hg.addColorStop(0.85,s.color+hexA(140*pk));
+  hg.addColorStop(1,s.color+"00");
+  ctx.shadowBlur=0; ctx.fillStyle=hg; ctx.beginPath(); ctx.arc(cx,cy,haloR,0,Math.PI*2); ctx.fill();
   ctx.shadowColor=s.color; ctx.shadowBlur=s.glow*devicePixelRatio;
-  const pulse=1+Math.sin(t/300)*0.012*(1+s.pulse*3)+(state==="listening"?level*0.10:0);
-  drawRing(cx,cy,base*pulse,2*devicePixelRatio,s.color,.9);
+  const pulse=1+Math.sin(t/300)*0.012*(1+s.pulse*3)+(state==="listening"?level*0.10:0)+voiceLvl*0.10;
+  drawRing(cx,cy,base*pulse,2*devicePixelRatio*(1+voiceLvl*1.5),s.color,.9);
   drawRing(cx,cy,base*.86,1.2*devicePixelRatio,s.color,.45,[40,18],rot*2);
   drawRing(cx,cy,base*.72,5*devicePixelRatio,s.color,.25,[4,10],-rot*3);
   drawRing(cx,cy,base*.58,1.5*devicePixelRatio,s.color,.6,[90,40],rot*1.2);
@@ -416,9 +440,9 @@ function frame(t){
   }
   ctx.globalAlpha=1;
   // core
-  ctx.shadowColor=s.color; ctx.shadowBlur=40*devicePixelRatio;
-  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.42);
-  g.addColorStop(0,s.color+"55"); g.addColorStop(1,"transparent");
+  ctx.shadowColor=s.color; ctx.shadowBlur=(40+voiceLvl*70)*devicePixelRatio;
+  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,base*.42*(1+voiceLvl*0.30));
+  g.addColorStop(0,s.color+hexA(85+voiceLvl*140)); g.addColorStop(1,"transparent");
   ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,base*.42,0,Math.PI*2); ctx.fill();
   ctx.shadowBlur=0;
   requestAnimationFrame(frame);
@@ -482,7 +506,7 @@ function showApproval(e){
 function wsUrl(){return (location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws"}
 function connect(){
   ws=new WebSocket(wsUrl()); ws.binaryType="arraybuffer";
-  ws.onopen=()=>{wsReady=true;$("wsDot").className="dot on";$("wsState").textContent="online";$("connState").textContent="LINK ACTIVE";$("footMsg").textContent="VOICE SERVER CONNECTED"};
+  ws.onopen=()=>{wsReady=true;$("wsDot").className="dot on";$("wsState").textContent="online";$("connState").textContent="LINK ACTIVE";$("footMsg").textContent="VOICE SERVER CONNECTED";if(alwaysOn&&!capturing)scheduleRearm()};
   ws.onclose=()=>{wsReady=false;$("wsDot").className="dot off";$("wsState").textContent="offline";$("connState").textContent="LINK DOWN";setState("standby","STANDBY");setTimeout(connect,3000)};
   ws.onerror=()=>{};
   ws.onmessage=ev=>{
@@ -498,9 +522,14 @@ function connect(){
       if(e.state==="thinking"){setState("thinking","PROCESSING");showStop(true)}
       else if(e.state==="tool_use"){setState("tool","WORKING");addActivity("",e.tool||"tool",e.preview)}
       else if(e.state==="speaking")setState("speaking","SPEAKING");
-      else if(e.state==="stopped"){setState("standby","STANDBY");showStop(false);stopPlayback();addMsg("sys","run stopped")}
+      else if(e.state==="stopped"){setState("standby","STANDBY");showStop(false);stopPlayback();addMsg("sys","run stopped");if(alwaysOn)scheduleRearm()}
     }
-    else if(e.type==="error"){ clearLive(); addMsg("sys","error: "+e.message); setState("standby","STANDBY"); showStop(false); }
+    else if(e.type==="auto_stop"){
+      if(capturing){capturing=false;$("talkBtn").textContent="ENGAGE VOICE";$("micState").textContent="ready";$("levelBar").style.width="0%";}
+      if(!alwaysOn)setState("thinking","PROCESSING"); // always-on: stay LISTENING until the wake gate decides
+    }
+    else if(e.type==="wake_rejected"||e.type==="silence_skipped"){ clearLive(); if(alwaysOn)scheduleRearm(); else if(!currentRun)setState("standby","STANDBY","CLICK RING OR SPACE TO TALK"); }
+    else if(e.type==="error"){ clearLive(); addMsg("sys","error: "+e.message); setState("standby","STANDBY"); showStop(false); if(alwaysOn)scheduleRearm(); }
     else if(e.type==="done"){
       currentRun=null; showStop(false);
       const tm=e.timing||{};
@@ -510,6 +539,7 @@ function connect(){
       $("mBrain").textContent=tm.llm_provider||"—";
       if(tm.response_text)addMsg("jarvis",tm.response_text);
       setTimeout(()=>{if(state!=="listening")setState("standby","STANDBY")},400);
+      if(alwaysOn)scheduleRearm();
     }
   };
 }
@@ -520,6 +550,8 @@ function ensureCtx(){
   if(!audioCtx){
     try{ audioCtx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:16000}); }
     catch{ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); }
+    outAnalyser=audioCtx.createAnalyser(); outAnalyser.fftSize=512; outAnalyser.smoothingTimeConstant=.5;
+    outAnalyser.connect(audioCtx.destination);
   }
   if(audioCtx.state==="suspended")audioCtx.resume();
 }
@@ -533,7 +565,7 @@ function playChunk(buf){
   const f32=new Float32Array(i16.length);
   for(let i=0;i<i16.length;i++)f32[i]=i16[i]/32768;
   const ab=audioCtx.createBuffer(1,f32.length,16000); ab.copyToChannel(f32,0);
-  const src=audioCtx.createBufferSource(); src.buffer=ab; src.connect(audioCtx.destination);
+  const src=audioCtx.createBufferSource(); src.buffer=ab; src.connect(outAnalyser);
   const t=Math.max(audioCtx.currentTime+0.06,playhead);
   src.start(t); playhead=t+ab.duration;
   activeSources.push(src); src.onended=()=>{activeSources=activeSources.filter(x=>x!==src)};
@@ -592,6 +624,17 @@ async function initMic(){
 }
 
 /* ============================== talk flow ========================== */
+async function beginCapture(){
+  if(!wsReady){addMsg("sys","voice server offline");return false}
+  try{await initMic()}catch(err){addMsg("sys","mic blocked: "+err.message);return false}
+  stopPlayback();                       // barge-in
+  audioArrived=false;
+  ws.send(JSON.stringify({type:"start",sample_rate:16000,format:"pcm_s16le",channels:1,conversation:CONV,wake:alwaysOn}));
+  capturing=true;
+  $("talkBtn").textContent="■ STOP & SEND"; $("micState").textContent="LIVE";
+  setState("listening","LISTENING","AUTO-SEND AFTER 2s SILENCE");
+  return true;
+}
 async function toggleTalk(){
   if(!wsReady){addMsg("sys","voice server offline");return}
   if(capturing){ // stop talking
@@ -601,17 +644,51 @@ async function toggleTalk(){
     setState("thinking","PROCESSING");
     return;
   }
-  try{await initMic()}catch(err){addMsg("sys","mic blocked: "+err.message);return}
-  stopPlayback();                       // barge-in
-  audioArrived=false;
-  ws.send(JSON.stringify({type:"start",sample_rate:16000,format:"pcm_s16le",channels:1,conversation:CONV}));
-  capturing=true;
-  $("talkBtn").textContent="■ STOP & SEND"; $("micState").textContent="LIVE";
-  setState("listening","LISTENING","CLICK AGAIN TO SEND");
+  await beginCapture();
+}
+/* always-on: after a turn finishes (and its audio is fully played back),
+   re-open the mic automatically. Waits for the playback queue to drain so
+   Jarvis doesn't hear his own voice. */
+function scheduleRearm(){
+  clearTimeout(rearArmTimer);
+  const tick=()=>{
+    if(!alwaysOn||!wsReady||capturing)return;
+    const playing=activeSources.length>0||(audioCtx&&audioCtx.currentTime<playhead);
+    if(playing){rearArmTimer=setTimeout(tick,150);return}
+    rearArmTimer=setTimeout(()=>{if(alwaysOn&&wsReady&&!capturing)beginCapture()},350);
+  };
+  rearArmTimer=setTimeout(tick,250);
 }
 $("talkBtn").onclick=toggleTalk;
 $("reactorWrap").onclick=toggleTalk;
 $("stopBtn").onclick=stopRun;
+$("alwaysBtn").onclick=()=>{
+  alwaysOn=!alwaysOn;
+  localStorage.setItem("jarvis_always_on",alwaysOn?"1":"0");
+  const b=$("alwaysBtn");
+  b.textContent=alwaysOn?"■ LISTENING":"▶ CONTINUOUS CONVERSATION";
+  b.className="btn "+(alwaysOn?"amber":"green");
+  addMsg("sys","continuous conversation "+(alwaysOn?"ON — mic re-arms after every reply":"OFF"));
+  if(alwaysOn){ if(!capturing)beginCapture(); }
+  else{
+    // OFF: close the open mic, cancel any pending re-arm, and idle the reactor
+    clearTimeout(rearArmTimer);
+    if(capturing){
+      capturing=false;
+      if(wsReady)ws.send(JSON.stringify({type:"stop"}));
+      $("talkBtn").textContent="ENGAGE VOICE";
+      $("micState").textContent="ready";
+      $("levelBar").style.width="0%";
+    }
+    if(!currentRun)setState("standby","STANDBY","CLICK RING OR SPACE TO TALK");
+  }
+};
+if(localStorage.getItem("jarvis_always_on")==="1"){
+  alwaysOn=true;
+  const b=$("alwaysBtn");
+  b.textContent="■ LISTENING"; b.className="btn amber";
+  addMsg("sys","continuous conversation is ON — browsers require one click/keypress per page load: click the ring or press Space to start the loop");
+}
 
 /* ---- pop-up viewer ---- */
 const DASH_PROXY=`https://${location.hostname}:9443`;
@@ -879,7 +956,7 @@ addEventListener("keydown",e=>{
 });
 bootSequence(new URLSearchParams(location.search).get("boot")==="full");
 
-addMsg("sys","Jarvis HUD online. Click the ring or press Space to talk.");
+addMsg("sys","Jarvis HUD online. Click the ring or press Space to talk — continuous conversation keeps the mic re-armed after every reply.");
 </script>
 </body>
 </html>
