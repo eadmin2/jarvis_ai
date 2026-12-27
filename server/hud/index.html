@@ -264,6 +264,7 @@ footer{
       <div class="bar"><i id="levelBar"></i></div>
       <div style="margin-top:8px; display:flex; gap:6px">
         <button class="btn" id="talkBtn" style="flex:1">ENGAGE VOICE</button>
+        <button class="btn amber" id="alwaysBtn" title="Re-arm the mic automatically after every reply">ALWAYS-OFF</button>
         <button class="btn danger" id="stopBtn">■ STOP</button>
       </div>
     </div>
@@ -363,6 +364,7 @@ footer{
 /* ============================== state ============================== */
 const CONV = "jarvis-main";
 let ws=null, wsReady=false, capturing=false, state="standby";
+let alwaysOn=false, rearArmTimer=null;
 let audioCtx=null, workletNode=null, mediaStream=null, srcNode=null;
 let playhead=0, activeSources=[], leftoverByte=null, audioArrived=false;
 let level=0, turns=0;
@@ -482,7 +484,7 @@ function showApproval(e){
 function wsUrl(){return (location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws"}
 function connect(){
   ws=new WebSocket(wsUrl()); ws.binaryType="arraybuffer";
-  ws.onopen=()=>{wsReady=true;$("wsDot").className="dot on";$("wsState").textContent="online";$("connState").textContent="LINK ACTIVE";$("footMsg").textContent="VOICE SERVER CONNECTED"};
+  ws.onopen=()=>{wsReady=true;$("wsDot").className="dot on";$("wsState").textContent="online";$("connState").textContent="LINK ACTIVE";$("footMsg").textContent="VOICE SERVER CONNECTED";if(alwaysOn&&!capturing)scheduleRearm()};
   ws.onclose=()=>{wsReady=false;$("wsDot").className="dot off";$("wsState").textContent="offline";$("connState").textContent="LINK DOWN";setState("standby","STANDBY");setTimeout(connect,3000)};
   ws.onerror=()=>{};
   ws.onmessage=ev=>{
@@ -498,9 +500,14 @@ function connect(){
       if(e.state==="thinking"){setState("thinking","PROCESSING");showStop(true)}
       else if(e.state==="tool_use"){setState("tool","WORKING");addActivity("",e.tool||"tool",e.preview)}
       else if(e.state==="speaking")setState("speaking","SPEAKING");
-      else if(e.state==="stopped"){setState("standby","STANDBY");showStop(false);stopPlayback();addMsg("sys","run stopped")}
+      else if(e.state==="stopped"){setState("standby","STANDBY");showStop(false);stopPlayback();addMsg("sys","run stopped");if(alwaysOn)scheduleRearm()}
     }
-    else if(e.type==="error"){ clearLive(); addMsg("sys","error: "+e.message); setState("standby","STANDBY"); showStop(false); }
+    else if(e.type==="auto_stop"){
+      if(capturing){capturing=false;$("talkBtn").textContent="ENGAGE VOICE";$("micState").textContent="ready";$("levelBar").style.width="0%";}
+      if(!alwaysOn)setState("thinking","PROCESSING"); // always-on: stay LISTENING until the wake gate decides
+    }
+    else if(e.type==="wake_rejected"||e.type==="silence_skipped"){ clearLive(); if(alwaysOn)scheduleRearm(); }
+    else if(e.type==="error"){ clearLive(); addMsg("sys","error: "+e.message); setState("standby","STANDBY"); showStop(false); if(alwaysOn)scheduleRearm(); }
     else if(e.type==="done"){
       currentRun=null; showStop(false);
       const tm=e.timing||{};
@@ -510,6 +517,7 @@ function connect(){
       $("mBrain").textContent=tm.llm_provider||"—";
       if(tm.response_text)addMsg("jarvis",tm.response_text);
       setTimeout(()=>{if(state!=="listening")setState("standby","STANDBY")},400);
+      if(alwaysOn)scheduleRearm();
     }
   };
 }
@@ -592,6 +600,17 @@ async function initMic(){
 }
 
 /* ============================== talk flow ========================== */
+async function beginCapture(){
+  if(!wsReady){addMsg("sys","voice server offline");return false}
+  try{await initMic()}catch(err){addMsg("sys","mic blocked: "+err.message);return false}
+  stopPlayback();                       // barge-in
+  audioArrived=false;
+  ws.send(JSON.stringify({type:"start",sample_rate:16000,format:"pcm_s16le",channels:1,conversation:CONV,wake:alwaysOn}));
+  capturing=true;
+  $("talkBtn").textContent="■ STOP & SEND"; $("micState").textContent="LIVE";
+  setState("listening","LISTENING","AUTO-SEND AFTER 2s SILENCE");
+  return true;
+}
 async function toggleTalk(){
   if(!wsReady){addMsg("sys","voice server offline");return}
   if(capturing){ // stop talking
@@ -601,17 +620,39 @@ async function toggleTalk(){
     setState("thinking","PROCESSING");
     return;
   }
-  try{await initMic()}catch(err){addMsg("sys","mic blocked: "+err.message);return}
-  stopPlayback();                       // barge-in
-  audioArrived=false;
-  ws.send(JSON.stringify({type:"start",sample_rate:16000,format:"pcm_s16le",channels:1,conversation:CONV}));
-  capturing=true;
-  $("talkBtn").textContent="■ STOP & SEND"; $("micState").textContent="LIVE";
-  setState("listening","LISTENING","CLICK AGAIN TO SEND");
+  await beginCapture();
+}
+/* always-on: after a turn finishes (and its audio is fully played back),
+   re-open the mic automatically. Waits for the playback queue to drain so
+   Jarvis doesn't hear his own voice. */
+function scheduleRearm(){
+  clearTimeout(rearArmTimer);
+  const tick=()=>{
+    if(!alwaysOn||!wsReady||capturing)return;
+    const playing=activeSources.length>0||(audioCtx&&audioCtx.currentTime<playhead);
+    if(playing){rearArmTimer=setTimeout(tick,150);return}
+    rearArmTimer=setTimeout(()=>{if(alwaysOn&&wsReady&&!capturing)beginCapture()},350);
+  };
+  rearArmTimer=setTimeout(tick,250);
 }
 $("talkBtn").onclick=toggleTalk;
 $("reactorWrap").onclick=toggleTalk;
 $("stopBtn").onclick=stopRun;
+$("alwaysBtn").onclick=()=>{
+  alwaysOn=!alwaysOn;
+  localStorage.setItem("jarvis_always_on",alwaysOn?"1":"0");
+  const b=$("alwaysBtn");
+  b.textContent=alwaysOn?"ALWAYS-ON":"ALWAYS-OFF";
+  b.style.color=alwaysOn?"#ffb300":""; b.style.borderColor=alwaysOn?"#ffb300":"";
+  addMsg("sys","always-on voice "+(alwaysOn?"ON — mic re-arms after every reply":"OFF"));
+  if(alwaysOn&&!capturing)beginCapture();
+};
+if(localStorage.getItem("jarvis_always_on")==="1"){
+  alwaysOn=true;
+  $("alwaysBtn").textContent="ALWAYS-ON";
+  $("alwaysBtn").style.color="#ffb300"; $("alwaysBtn").style.borderColor="#ffb300";
+  addMsg("sys","always-on voice is ON — browsers require one click/keypress per page load: click the ring or press Space to start the loop");
+}
 
 /* ---- pop-up viewer ---- */
 const DASH_PROXY=`https://${location.hostname}:9443`;
@@ -879,7 +920,7 @@ addEventListener("keydown",e=>{
 });
 bootSequence(new URLSearchParams(location.search).get("boot")==="full");
 
-addMsg("sys","Jarvis HUD online. Click the ring or press Space to talk.");
+addMsg("sys","Jarvis HUD online. Click the ring or press Space to talk — ALWAYS-ON keeps the mic re-armed after every reply.");
 </script>
 </body>
 </html>
